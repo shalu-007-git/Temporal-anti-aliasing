@@ -1,80 +1,238 @@
 # Temporal Anti-Aliasing (TAA)
 
-Implementation of **Temporal Anti-Aliasing (TAA)** for an Interactive Computer Graphics assignment using **C++, OpenGL, GLSL, and CMake**.
+A real-time **Temporal Anti-Aliasing (TAA)** implementation developed as part of an Interactive Computer Graphics assignment.
 
-The goal of the project is to reduce temporal and spatial aliasing by combining information from the current rendered frame with information accumulated from previous frames.
+The project demonstrates how information from previous frames can be reused to reduce aliasing while addressing common temporal artifacts such as **jitter, ghosting, and incorrect history samples**.
 
-## Features
+---
 
-The implementation includes:
+## Demo
 
-- Temporal supersampling
-- Projection matrix jitter using a Halton sequence
-- Exponential temporal accumulation
-- 3x3 weighted filtering
-- Camera reprojection
-- History color clamping
-- Interactive comparison of different TAA stages
+<p align="center">
+  <img src="demo/TAA.gif" alt="Temporal Anti-Aliasing Demo" width="900">
+</p>
 
-## How It Works
+<p align="center">
+  <b>Temporal Anti-Aliasing running in real time</b>
+</p>
 
-### 1. Projection Jitter
-
-The projection matrix is slightly shifted every frame using samples from a Halton sequence.
-
-This changes the sub-pixel sampling position between frames and provides additional sampling information over time.
-
-### 2. Temporal Accumulation
-
-The current frame is combined with the previously accumulated frame using a feedback value:
+The original recorded demonstration is also available in:
 
 ```text
-result = (1 - feedback) * current + feedback * history
+demo/TAA.mkv
 ```
 
-A high feedback value preserves more information from previous frames and produces smoother results for static scenes.
+---
 
-### 3. Weighted Sampling
+## Overview
 
-A 3x3 neighborhood around the current pixel is sampled.
+Traditional rendering generates one sample for each pixel in a frame. This can produce visible aliasing, especially around thin geometry and object edges.
 
-The samples are weighted according to their distance from the jittered sample position using:
+Temporal Anti-Aliasing improves the result by taking slightly different samples over multiple frames and accumulating them over time.
+
+The implementation consists of four main stages:
 
 ```text
-W(x) = exp(-2.29 * x²)
+Projection Jitter
+       ↓
+3×3 Weighted Filtering
+       ↓
+History Reprojection
+       ↓
+Color Clamping
+       ↓
+Temporal Accumulation
+       ↓
+Final TAA Image
 ```
 
-The weights are normalized before being used to calculate the filtered color.
+---
 
-### 4. Reprojection
+## 1. Temporal Supersampling
 
-When the camera moves, the same object can appear at a different screen position.
+The projection matrix is slightly jittered every frame using samples from a **Halton sequence**.
 
-Reprojection transforms the current pixel position into the coordinate system of the previous frame so that the correct history sample can be retrieved.
+Instead of sampling exactly the same location every frame:
+
+```text
+Frame 1      Frame 2      Frame 3
+
+   •             •          •
+```
+
+different sub-pixel locations are sampled.
+
+Over multiple frames, these samples provide additional information that can be combined to produce smoother edges.
+
+The current frame and history are combined using exponential smoothing:
+
+```text
+result = (1 - feedback) × current + feedback × history
+```
+
+A high feedback value keeps more information from previous frames.
+
+---
+
+## 2. Weighted 3×3 Filtering
+
+Before temporal accumulation, a **3×3 neighborhood** around the current pixel is sampled.
+
+```text
+┌───┬───┬───┐
+│ 0 │ 1 │ 2 │
+├───┼───┼───┤
+│ 3 │ 4 │ 5 │
+├───┼───┼───┤
+│ 6 │ 7 │ 8 │
+└───┴───┴───┘
+```
+
+Samples closer to the jittered pixel position receive a larger weight.
+
+The filter uses:
+
+```text
+W(x) = exp(-2.29 × x²)
+```
+
+The nine weights are normalized before calculating the final filtered color.
+
+This helps smooth the current frame and counteracts visible projection jitter.
+
+---
+
+## 3. Reprojection
+
+Simply reading the same pixel from the previous frame does not work when the camera moves.
+
+For example:
+
+```text
+Previous Frame                 Current Frame
+
+        Object                 Object
+           ↓                     ↓
+---------●----------      -----●--------------
+        x = 600                 x = 450
+```
+
+The same object can appear at a different screen position.
+
+Reprojection determines where a current pixel was located in the **previous frame**.
 
 Conceptually:
 
 ```text
-Current Screen
-      ↓
-Current Camera
-      ↓
-World Space
-      ↓
-Previous Camera
-      ↓
-Previous Screen
+Current Screen Position
+          ↓
+   Current Camera Space
+          ↓
+       World Space
+          ↓
+   Previous Camera Space
+          ↓
+Previous Screen Position
 ```
 
-This significantly reduces ghosting caused by camera movement.
+The previous screen position is then used to retrieve the corresponding history color.
 
-### 5. History Color Clamping
+This significantly reduces ghosting when the camera moves.
 
-Reprojection alone cannot completely prevent incorrect history samples, especially when previously hidden parts of the scene become visible.
+---
 
-The minimum and maximum RGB values of the current 3x3 neighborhood are calculated.
+## 4. History Color Clamping
 
-The reprojected history color is then clamped to this range before temporal accumulation, reducing visible ghosting artifacts.
+Even with correct reprojection, some history samples can be invalid.
+
+This commonly happens when previously hidden parts of the scene become visible.
+
+To reduce these artifacts, the minimum and maximum RGB values of the current **3×3 neighborhood** are calculated.
+
+```text
+Current 3×3 neighborhood
+          ↓
+     RGB min / max
+          ↓
+      Valid range
+          ↓
+    History color
+          ↓
+        Clamp
+```
+
+The history color is constrained to this range before temporal accumulation.
+
+This removes a large amount of visible ghosting.
+
+---
+
+## Implementation
+
+The TAA implementation is mainly contained in two files.
+
+### `a01.cpp`
+
+Handles the CPU-side setup, including:
+
+- Halton sequence jitter
+- Jittered projection matrix
+- 3×3 filter weight calculation
+- Reprojection matrix
+- Previous camera matrix
+- TAA render pass
+
+### `shader/taa.cs.glsl`
+
+The compute shader performs:
+
+- Current-frame sampling
+- 3×3 weighted filtering
+- Screen-space reprojection
+- History texture sampling
+- RGB neighborhood calculation
+- History color clamping
+- Temporal accumulation
+
+---
+
+## Rendering Pipeline
+
+```text
+                    Scene
+                      │
+                      ▼
+              Jittered Projection
+                      │
+                      ▼
+               Current Frame
+                      │
+              ┌───────┴───────┐
+              │               │
+              ▼               ▼
+       Weighted Filter    RGB Min / Max
+              │               │
+              │               │
+History ──► Reprojection      │
+              │               │
+              ▼               │
+        History Sample        │
+              │               │
+              └──────┬────────┘
+                     ▼
+               Color Clamping
+                     │
+                     ▼
+            Temporal Accumulation
+                     │
+                     ▼
+                TAA Output
+                     │
+                     ▼
+                  Display
+```
+
+---
 
 ## Project Structure
 
@@ -82,10 +240,14 @@ The reprojected history color is then clamped to this range before temporal accu
 .
 ├── shader/
 │   └── taa.cs.glsl
+│
 ├── data/
 ├── cmake/
+│
 ├── demo/
+│   ├── TAA.gif
 │   └── TAA.mkv
+│
 ├── a01.cpp
 ├── a01.hpp
 ├── CMakeLists.txt
@@ -94,68 +256,84 @@ The reprojected history color is then clamped to this range before temporal accu
 └── README.md
 ```
 
-## Main Files
-
-### `a01.cpp`
-
-Contains the main TAA setup, including:
-
-- Halton jitter generation
-- Jittered projection matrix
-- 3x3 filter weight calculation
-- Reprojection matrix preparation
-- TAA render pass
-
-### `shader/taa.cs.glsl`
-
-Compute shader responsible for:
-
-- Sampling the current frame
-- 3x3 weighted filtering
-- Reprojecting history coordinates
-- History color clamping
-- Temporal accumulation
+---
 
 ## Build
 
-The project uses CMake.
+The project uses **CMake**.
+
+Create a build directory:
 
 ```bash
 mkdir build
 cd build
-cmake ..
-cmake --build .
 ```
 
-If the project has already been configured, rebuilding is usually enough:
+Configure the project:
 
 ```bash
-cd build
+cmake ..
+```
+
+Compile:
+
+```bash
 cmake --build .
 ```
 
-## Demo
+---
 
-A recorded demonstration of the Temporal Anti-Aliasing implementation is available here:
+## Technologies
+
+The project uses:
+
+- **C++**
+- **OpenGL**
+- **GLSL**
+- **Compute Shaders**
+- **GLM**
+- **CMake**
+
+---
+
+## TAA Stages
+
+| Stage | Purpose |
+|---|---|
+| Projection Jitter | Samples different sub-pixel positions |
+| Temporal Accumulation | Combines information across frames |
+| Weighted Filtering | Smooths the current frame |
+| Reprojection | Finds corresponding pixels in previous frames |
+| Color Clamping | Reduces invalid history and ghosting |
+
+---
+
+## Result
+
+Temporal Anti-Aliasing produces smoother edges by accumulating sub-pixel information over multiple frames.
+
+For static scenes, temporal accumulation can produce a highly stable anti-aliased image.
+
+For moving cameras, **reprojection** allows history samples to follow the scene, while **color clamping** helps reject incorrect history and reduce ghosting.
+
+---
+
+## Demo Files
+
+Animated preview:
+
+```text
+demo/TAA.gif
+```
+
+Full recording:
 
 ```text
 demo/TAA.mkv
 ```
 
-The demonstration shows the effect of temporal accumulation, filtering, reprojection, and color clamping.
-
-## Technologies
-
-- C++
-- OpenGL
-- GLSL
-- GLM
-- CMake
-
-## Notes
-
-The `build/` directory is intentionally excluded from version control because it contains generated build files.
-
 ---
 
-**Interactive Computer Graphics — Temporal Anti-Aliasing**
+## Author
+
+Developed as part of an **Interactive Computer Graphics** assignment.
